@@ -1,0 +1,377 @@
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    extract::{
+        ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    response::IntoResponse,
+    routing::get,
+    Router,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+use tower_http::services::ServeDir;
+
+use crate::db::{self};
+use crate::picker;
+
+/// Default port the HTTPS server listens on.
+pub const SERVER_PORT: u16 = 8443;
+
+/// Shared state accessible from all axum handlers.
+pub struct ServerState {
+    pub db: Arc<Mutex<Connection>>,
+    pub app_handle: AppHandle,
+}
+
+/// Deserialized WebSocket message from a client.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum ClientMessage {
+    #[serde(rename = "pick")]
+    Pick,
+    #[serde(rename = "get_students")]
+    GetStudents,
+    #[serde(rename = "add_student")]
+    AddStudent { data: AddStudentData },
+    #[serde(rename = "update_student")]
+    UpdateStudent { data: UpdateStudentData },
+    #[serde(rename = "delete_student")]
+    DeleteStudent { data: DeleteStudentData },
+}
+
+#[derive(Debug, Deserialize)]
+struct AddStudentData {
+    account: String,
+    name: String,
+    password: String,
+    power: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateStudentData {
+    account: String,
+    name: String,
+    #[serde(default)]
+    password: Option<String>,
+    power: i32,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeleteStudentData {
+    account: String,
+}
+
+/// Serialized response sent to connected WebSocket clients.
+#[derive(Debug, Serialize, Clone)]
+#[serde(tag = "type")]
+enum ServerMessage {
+    #[serde(rename = "pick_result")]
+    PickResult {
+        data: Option<PickResultData>,
+    },
+    #[serde(rename = "students_list")]
+    StudentsList {
+        data: Vec<StudentListEntry>,
+    },
+    #[serde(rename = "error")]
+    Error { message: String },
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct PickResultData {
+    account: String,
+    name: String,
+    power: i32,
+}
+
+#[derive(Debug, Serialize, Clone)]
+struct StudentListEntry {
+    account: String,
+    name: String,
+    power: i32,
+}
+
+/// Retrieves the local LAN IP address for display purposes.
+pub fn get_local_ip() -> String {
+    local_ip_address::local_ip()
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
+/// Builds the axum router with WebSocket and static file routes.
+fn build_router(state: Arc<ServerState>, remote_dist_path: &str) -> Router {
+    let serve_dir = ServeDir::new(remote_dist_path);
+
+    Router::new()
+        .route("/ws", get(ws_handler))
+        .fallback_service(serve_dir)
+        .with_state(state)
+}
+
+/// WebSocket upgrade handler — establishes a persistent WS connection.
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<ServerState>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+/// Manages a single WebSocket connection lifecycle.
+///
+/// On connect, sends the current students list.
+/// On message, dispatches to the appropriate handler and broadcasts results.
+async fn handle_ws_connection(mut socket: WebSocket, state: Arc<ServerState>) {
+    // Send current student list on connect.
+    send_students_list(&state, &mut socket).await;
+
+    while let Some(msg) = socket.recv().await {
+        match msg {
+            Ok(WsMessage::Text(text)) => {
+                let response = handle_client_message(&text, &state).await;
+                // Broadcast the response to this client.
+                if let Some(ref resp) = response {
+                    let json = serde_json::to_string(resp).unwrap_or_default();
+                    let _ = socket.send(WsMessage::Text(json.into())).await;
+                }
+            }
+            Ok(WsMessage::Close(_)) => break,
+            Err(_) => break,
+            _ => {}
+        }
+    }
+}
+
+/// Parses and processes an incoming WebSocket message from a client.
+///
+/// Returns an optional message to send back to the requesting client.
+/// Pick results are additionally broadcast to all connected clients via Tauri events.
+async fn handle_client_message(
+    text: &str,
+    state: &Arc<ServerState>,
+) -> Option<ServerMessage> {
+    let msg: ClientMessage = match serde_json::from_str(text) {
+        Ok(m) => m,
+        Err(e) => {
+            return Some(ServerMessage::Error {
+                message: format!("无效的消息格式: {}", e),
+            });
+        }
+    };
+
+    match msg {
+        ClientMessage::Pick => handle_pick(state),
+        ClientMessage::GetStudents => Some(build_students_list(state)),
+        ClientMessage::AddStudent { data } => handle_add_student(state, data),
+        ClientMessage::UpdateStudent { data } => handle_update_student(state, data),
+        ClientMessage::DeleteStudent { data } => handle_delete_student(state, data),
+    }
+}
+
+/// Executes a weighted random pick and returns the result.
+///
+/// Emits a `pick-result` Tauri event so the desktop UI updates simultaneously.
+fn handle_pick(state: &Arc<ServerState>) -> Option<ServerMessage> {
+    let conn = state.db.lock().ok()?;
+    let picked = picker::pick_student(&conn);
+
+    // Notify the desktop UI via Tauri event.
+    let event_data = picked.as_ref().map(|s| serde_json::json!({
+        "account": s.account,
+        "name": s.name,
+        "power": s.power,
+    }));
+    let _ = state.app_handle.emit("pick-result", event_data);
+
+    Some(ServerMessage::PickResult {
+        data: picked.map(|s| PickResultData {
+            account: s.account,
+            name: s.name,
+            power: s.power,
+        }),
+    })
+}
+
+/// Adds a new student from remote request data.
+fn handle_add_student(
+    state: &Arc<ServerState>,
+    data: AddStudentData,
+) -> Option<ServerMessage> {
+    if data.account.trim().is_empty() || data.name.trim().is_empty() || data.password.is_empty() {
+        return Some(ServerMessage::Error {
+            message: "学号、姓名和密码不能为空".to_string(),
+        });
+    }
+    if !(0..=100).contains(&data.power) {
+        return Some(ServerMessage::Error {
+            message: "权重必须在 0-100 之间".to_string(),
+        });
+    }
+
+    let conn = state.db.lock().ok()?;
+    match db::add_student(&conn, data.account.trim(), data.name.trim(), &data.password, data.power) {
+        Ok(()) => Some(build_students_list(state)),
+        Err(e) => Some(ServerMessage::Error {
+            message: format!("添加学生失败: {}", e),
+        }),
+    }
+}
+
+/// Updates an existing student from remote request data.
+fn handle_update_student(
+    state: &Arc<ServerState>,
+    data: UpdateStudentData,
+) -> Option<ServerMessage> {
+    if data.name.trim().is_empty() {
+        return Some(ServerMessage::Error {
+            message: "姓名不能为空".to_string(),
+        });
+    }
+    if !(0..=100).contains(&data.power) {
+        return Some(ServerMessage::Error {
+            message: "权重必须在 0-100 之间".to_string(),
+        });
+    }
+
+    let conn = state.db.lock().ok()?;
+    let password_arg = data.password.filter(|p| !p.is_empty());
+    match db::update_student(&conn, data.account.trim(), data.name.trim(), password_arg.as_deref(), data.power) {
+        Ok(()) => Some(build_students_list(state)),
+        Err(e) => Some(ServerMessage::Error {
+            message: format!("更新学生失败: {}", e),
+        }),
+    }
+}
+
+/// Deletes a student from remote request data.
+fn handle_delete_student(
+    state: &Arc<ServerState>,
+    data: DeleteStudentData,
+) -> Option<ServerMessage> {
+    let conn = state.db.lock().ok()?;
+    match db::delete_student(&conn, &data.account) {
+        Ok(()) => Some(build_students_list(state)),
+        Err(e) => Some(ServerMessage::Error {
+            message: format!("删除学生失败: {}", e),
+        }),
+    }
+}
+
+/// Builds the students list message from the current database state.
+fn build_students_list(state: &Arc<ServerState>) -> ServerMessage {
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(_) => {
+            return ServerMessage::Error {
+                message: "数据库访问失败".to_string(),
+            };
+        }
+    };
+
+    let students = db::get_all_students(&conn).unwrap_or_default();
+    ServerMessage::StudentsList {
+        data: students
+            .into_iter()
+            .map(|s| StudentListEntry {
+                account: s.account,
+                name: s.name,
+                power: s.power,
+            })
+            .collect(),
+    }
+}
+
+/// Sends the current student list to a specific WebSocket client.
+async fn send_students_list(state: &Arc<ServerState>, socket: &mut WebSocket) {
+    let msg = build_students_list(state);
+    let json = serde_json::to_string(&msg).unwrap_or_default();
+    let _ = socket.send(WsMessage::Text(json.into())).await;
+}
+
+/// Starts the HTTPS server in a background tokio task.
+///
+/// The server listens on all interfaces on the configured port.
+/// It serves the krypton-random-remote static files and WebSocket connections.
+pub fn start_server(
+    db: Arc<Mutex<Connection>>,
+    app_handle: AppHandle,
+    cert_path: String,
+    key_path: String,
+    remote_dist_path: String,
+) {
+    tokio::spawn(async move {
+        let state = Arc::new(ServerState {
+            db,
+            app_handle,
+        });
+
+        let router = build_router(state, &remote_dist_path);
+
+        // Load TLS certificate and key.
+        let cert_pem = match std::fs::read_to_string(&cert_path) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Failed to read certificate: {}", e);
+                return;
+            }
+        };
+        let key_pem = match std::fs::read_to_string(&key_path) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("Failed to read key: {}", e);
+                return;
+            }
+        };
+
+        // Parse the certificate and key into rustls types.
+        let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
+        let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())
+            .ok()
+            .flatten();
+
+        let (Some(key), certs) = (key, certs) else {
+            eprintln!("Failed to parse TLS credentials");
+            return;
+        };
+
+        // Build the rustls server configuration.
+        let rustls_config = match rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("Failed to build TLS config: {}", e);
+                return;
+            }
+        };
+
+        // Wrap in axum-server's RustlsConfig.
+        let tls_config = axum_server::tls_rustls::RustlsConfig::from_config(rustls_config.into());
+
+        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], SERVER_PORT));
+
+        println!("HTTPS server starting on https://{}:{}", get_local_ip(), SERVER_PORT);
+
+        // Bind a standard TCP listener.
+        let listener = match std::net::TcpListener::bind(addr) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("Failed to bind to {}: {}", addr, e);
+                return;
+            }
+        };
+
+        // Serve with TLS.
+        if let Err(e) = axum_server::from_tcp_rustls(listener, tls_config)
+            .serve(router.into_make_service())
+            .await
+        {
+            eprintln!("HTTPS server error: {}", e);
+        }
+    });
+}
