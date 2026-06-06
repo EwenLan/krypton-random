@@ -23,8 +23,10 @@ fn resolve_db_path(app_handle: &tauri::AppHandle) -> std::path::PathBuf {
 
 /// Resolves the path to the remote web app's static dist directory.
 ///
-/// In development, this is a relative path from the project root.
-/// In production, this is resolved relative to the executable.
+/// Checks multiple locations in order:
+/// 1. Development path (relative to src-tauri working directory)
+/// 2. Next to the executable (for portable zip distribution)
+/// 3. The app's resource directory (for bundled installs)
 fn resolve_remote_dist_path(app_handle: &tauri::AppHandle) -> String {
     // Try the development path first (relative to src-tauri).
     let dev_path = std::path::PathBuf::from("remote-dist");
@@ -32,7 +34,17 @@ fn resolve_remote_dist_path(app_handle: &tauri::AppHandle) -> String {
         return dev_path.to_string_lossy().to_string();
     }
 
-    // Fall back to the app resource directory (production).
+    // Try next to the executable (portable distribution).
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let portable_path = exe_dir.join("remote-dist");
+            if portable_path.exists() {
+                return portable_path.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    // Fall back to the app resource directory (bundled install).
     app_handle
         .path()
         .resource_dir()
