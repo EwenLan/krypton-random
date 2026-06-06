@@ -104,11 +104,26 @@ if (-not (Test-Path $RemoteOutDir)) {
     throw "Remote build output not found at: $RemoteOutDir. Run without -SkipRemote first."
 }
 
-# Clean and recreate the destination.
+# Use robocopy to reliably preserve directory structure.
+# PowerShell's Copy-Item can silently flatten directories starting with underscore
+# (like _next/ and _not-found/), breaking CSS/JS asset paths.
 if (Test-Path $RemoteDistDir) {
     Remove-Item -Recurse -Force $RemoteDistDir
 }
-Copy-Item -Recurse -Force $RemoteOutDir $RemoteDistDir
+$robocopyArgs = @(
+    $RemoteOutDir,
+    $RemoteDistDir,
+    "/E",      # Copy subdirectories including empty ones
+    "/NFL",    # No file list (quieter output)
+    "/NDL",    # No directory list
+    "/NJH",    # No job header
+    "/NJS"     # No job summary
+)
+$robocopyResult = & robocopy $robocopyArgs
+# robocopy uses non-standard exit codes: 0-7 are success.
+if ($LASTEXITCODE -ge 8) {
+    throw "robocopy failed with exit code $LASTEXITCODE"
+}
 Write-Host "  Copied to $RemoteDistDir" -ForegroundColor Green
 
 # ──────────────────────────────────────
