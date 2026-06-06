@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { StudentInfo } from "../types";
 
 /** Duration of the "rolling" animation phase in milliseconds. */
@@ -24,6 +25,9 @@ export function Picker() {
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [result, setResult] = useState<StudentInfo | null>(null);
   const rollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Keep a ref to isRolling so the event listener always reads the latest value.
+  const isRollingRef = useRef(isRolling);
+  isRollingRef.current = isRolling;
 
   const clearRollTimer = useCallback(() => {
     if (rollTimerRef.current !== null) {
@@ -86,6 +90,61 @@ export function Picker() {
         setIsRolling(false);
       });
   }, [isRolling, clearRollTimer]);
+
+  // Listen for remote pick events triggered by the remote control page.
+  useEffect(() => {
+    let unlistenFn: (() => void) | null = null;
+
+    listen<StudentInfo | null>("pick-result", (event) => {
+      // Guard: skip if already rolling (use ref for latest value).
+      if (isRollingRef.current) {
+        return;
+      }
+
+      const picked = event.payload;
+
+      // Fetch students for the rolling animation.
+      invoke<StudentInfo[]>("get_students").then((students) => {
+        const eligibleNames = students
+          .filter((s) => s.power > 0)
+          .map((s) => s.name);
+        const namesToRoll =
+          eligibleNames.length > 0 ? eligibleNames : [NO_STUDENTS_MESSAGE];
+
+        setIsRolling(true);
+        setResult(null);
+
+        let rollIndex = 0;
+        const rollStart = Date.now();
+
+        rollTimerRef.current = setInterval(() => {
+          rollIndex = (rollIndex + 1) % namesToRoll.length;
+          setDisplayName(namesToRoll[rollIndex]);
+
+          if (Date.now() - rollStart >= ROLL_DURATION_MS) {
+            clearRollTimer();
+
+            if (picked) {
+              setDisplayName(picked.name);
+              setResult(picked);
+            } else {
+              setDisplayName(NO_STUDENTS_MESSAGE);
+              setResult(null);
+            }
+            setIsRolling(false);
+          }
+        }, ROLL_INTERVAL_MS);
+      }).catch(() => {
+        setDisplayName("加载学生数据失败");
+      });
+    }).then((fn) => {
+      unlistenFn = fn;
+    });
+
+    return () => {
+      unlistenFn?.();
+    };
+  }, []); // Empty deps — uses ref for latest state, listener is registered once.
 
   // Allow Space key to trigger pick.
   useEffect(() => {

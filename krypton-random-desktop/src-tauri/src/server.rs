@@ -358,6 +358,69 @@ async fn send_students_list(state: &Arc<ServerState>, socket: &mut WebSocket) {
     let _ = socket.send(WsMessage::Text(json.into())).await;
 }
 
+/// Adds a Windows Firewall inbound rule for the HTTPS server port.
+///
+/// This is a best-effort operation — if it fails (e.g., due to missing admin
+/// privileges), the server will still run but may be unreachable from other
+/// devices on the LAN until the user manually allows the port.
+#[cfg(target_os = "windows")]
+fn add_firewall_rule() {
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "krypton-random-desktop.exe".to_string());
+
+    let rule_name = "Krypton Random HTTPS Server (8443)";
+
+    // Check if the rule already exists — avoid duplicates.
+    let check = std::process::Command::new("netsh")
+        .args([
+            "advfirewall", "firewall", "show", "rule",
+            &format!("name={}", rule_name),
+        ])
+        .output();
+
+    if let Ok(output) = check {
+        if output.status.success() && !output.stdout.is_empty() {
+            // Rule already exists.
+            return;
+        }
+    }
+
+    // Try to add the firewall rule.
+    let result = std::process::Command::new("netsh")
+        .args([
+            "advfirewall", "firewall", "add", "rule",
+            &format!("name={}", rule_name),
+            "dir=in",
+            "action=allow",
+            "protocol=TCP",
+            &format!("localport={}", SERVER_PORT),
+            &format!("program={}", exe_path),
+            "enable=yes",
+        ])
+        .output();
+
+    match result {
+        Ok(output) if output.status.success() => {
+            println!("Firewall rule added successfully for port {}", SERVER_PORT);
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            eprintln!("Failed to add firewall rule (may need admin privileges): {}", stderr);
+            eprintln!("Other devices on LAN may not be able to access the remote page.");
+            eprintln!("Please manually allow port {} in Windows Defender Firewall.", SERVER_PORT);
+        }
+        Err(e) => {
+            eprintln!("Failed to run netsh for firewall rule: {}", e);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn add_firewall_rule() {
+    // No-op on non-Windows platforms.
+}
+
 /// Starts the HTTPS server in a dedicated background thread with its own tokio runtime.
 ///
 /// The server listens on all interfaces on the configured port.
@@ -369,6 +432,9 @@ pub fn start_server(
     key_path: String,
     remote_dist_path: String,
 ) {
+    // Try to open the Windows Firewall port so LAN devices can connect.
+    add_firewall_rule();
+
     std::thread::spawn(move || {
         // Create a dedicated tokio runtime for the axum server
         // because Tauri's main thread does not provide one.
