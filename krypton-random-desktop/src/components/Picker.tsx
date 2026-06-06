@@ -13,106 +13,62 @@ const ROLL_INTERVAL_MS = 80;
 /** Text displayed when no eligible students exist. */
 const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
 
+/** Minimal data needed from a remote pick event. */
+interface RemotePickPayload {
+  account: string;
+  name: string;
+  power: number;
+}
+
 /**
  * Main picker component.
  *
  * Displays a prominent "Pick" button and an animated result area.
- * Clicking the button (or pressing Space) starts a slot-machine-style
- * rolling animation that picks a student using weighted random selection.
+ * Supports local picks (button click / Space key) and remote picks
+ * (triggered by the remote control page via Tauri events).
  */
 export function Picker() {
   const [isRolling, setIsRolling] = useState(false);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [result, setResult] = useState<StudentInfo | null>(null);
-  const rollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // Keep a ref to isRolling so the event listener always reads the latest value.
-  const isRollingRef = useRef(isRolling);
-  isRollingRef.current = isRolling;
 
-  const clearRollTimer = useCallback(() => {
+  // Refs for synchronous access across closures — avoids stale closure bugs.
+  const isRollingRef = useRef(false);
+  const rollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Cached student names for the rolling display, updated on each fetch.
+  const studentNamesRef = useRef<string[]>([NO_STUDENTS_MESSAGE]);
+
+  /** Safely stops the rolling interval and updates the rolling state. */
+  const stopRolling = useCallback(() => {
     if (rollTimerRef.current !== null) {
       clearInterval(rollTimerRef.current);
       rollTimerRef.current = null;
     }
+    isRollingRef.current = false;
+    setIsRolling(false);
   }, []);
 
   /**
-   * Starts the pick sequence: rolling animation followed by revealing the result.
+   * Runs the slot-machine rolling animation, then shows the final result.
+   *
+   * Accepts an optional pre-determined result (from remote picks).
+   * When `preResult` is `null`, a pick is done after the rolling animation.
+   * When `preResult` is provided (remote pick), it's shown after rolling.
    */
-  const handlePick = useCallback(() => {
-    if (isRolling) {
-      return;
-    }
-
-    setIsRolling(true);
-    setResult(null);
-
-    // Refresh student list for the rolling animation.
-    invoke<StudentInfo[]>("get_students")
-      .then((students) => {
-        // Filter eligible names for the rolling display.
-        const eligibleNames = students
-          .filter((s) => s.power > 0)
-          .map((s) => s.name);
-
-        const namesToRoll =
-          eligibleNames.length > 0 ? eligibleNames : [NO_STUDENTS_MESSAGE];
-
-        let rollIndex = 0;
-        const rollStart = Date.now();
-
-        // Rapidly cycle through names for the rolling effect.
-        rollTimerRef.current = setInterval(() => {
-          rollIndex = (rollIndex + 1) % namesToRoll.length;
-          setDisplayName(namesToRoll[rollIndex]);
-
-          // Stop rolling after the configured duration.
-          if (Date.now() - rollStart >= ROLL_DURATION_MS) {
-            clearRollTimer();
-
-            // Fetch the actual pick result from the backend.
-            invoke<StudentInfo>("pick_student")
-              .then((picked) => {
-                setDisplayName(picked.name);
-                setResult(picked);
-                setIsRolling(false);
-              })
-              .catch((err: string) => {
-                setDisplayName(err);
-                setResult(null);
-                setIsRolling(false);
-              });
-          }
-        }, ROLL_INTERVAL_MS);
-      })
-      .catch(() => {
-        setDisplayName("加载学生数据失败");
-        setIsRolling(false);
-      });
-  }, [isRolling, clearRollTimer]);
-
-  // Listen for remote pick events triggered by the remote control page.
-  useEffect(() => {
-    let unlistenFn: (() => void) | null = null;
-
-    listen<StudentInfo | null>("pick-result", (event) => {
-      // Guard: skip if already rolling (use ref for latest value).
+  const startRolling = useCallback(
+    (preResult: StudentInfo | null) => {
       if (isRollingRef.current) {
         return;
       }
 
-      const picked = event.payload;
+      // Mark rolling synchronously so concurrent events are blocked.
+      isRollingRef.current = true;
+      setIsRolling(true);
+      setResult(null);
 
-      // Fetch students for the rolling animation.
-      invoke<StudentInfo[]>("get_students").then((students) => {
-        const eligibleNames = students
-          .filter((s) => s.power > 0)
-          .map((s) => s.name);
-        const namesToRoll =
-          eligibleNames.length > 0 ? eligibleNames : [NO_STUDENTS_MESSAGE];
-
-        setIsRolling(true);
-        setResult(null);
+      // Use cached names if available, otherwise fetch fresh.
+      const doRoll = (names: string[]) => {
+        const namesToRoll = names.length > 0 ? names : [NO_STUDENTS_MESSAGE];
 
         let rollIndex = 0;
         const rollStart = Date.now();
@@ -122,21 +78,62 @@ export function Picker() {
           setDisplayName(namesToRoll[rollIndex]);
 
           if (Date.now() - rollStart >= ROLL_DURATION_MS) {
-            clearRollTimer();
+            stopRolling();
 
-            if (picked) {
-              setDisplayName(picked.name);
-              setResult(picked);
+            if (preResult) {
+              // Remote pick: result is already known.
+              setDisplayName(preResult.name);
+              setResult(preResult);
             } else {
-              setDisplayName(NO_STUDENTS_MESSAGE);
-              setResult(null);
+              // Local pick: fetch result from backend.
+              invoke<StudentInfo>("pick_student")
+                .then((picked) => {
+                  setDisplayName(picked.name);
+                  setResult(picked);
+                })
+                .catch((err: string) => {
+                  setDisplayName(err);
+                });
             }
-            setIsRolling(false);
           }
         }, ROLL_INTERVAL_MS);
-      }).catch(() => {
-        setDisplayName("加载学生数据失败");
-      });
+      };
+
+      // Fetch student list for the rolling animation.
+      invoke<StudentInfo[]>("get_students")
+        .then((students) => {
+          const names = students
+            .filter((s) => s.power > 0)
+            .map((s) => s.name);
+          studentNamesRef.current = names;
+          doRoll(names);
+        })
+        .catch(() => {
+          doRoll(studentNamesRef.current);
+        });
+    },
+    [stopRolling],
+  );
+
+  /** Handles the local pick button (or Space key). */
+  const handlePick = useCallback(() => {
+    startRolling(null);
+  }, [startRolling]);
+
+  // ── Remote pick event listener (registered once) ──────────────
+  useEffect(() => {
+    let unlistenFn: (() => void) | null = null;
+
+    listen<RemotePickPayload | null>("pick-result", (event) => {
+      const payload = event.payload;
+      if (payload) {
+        startRolling({
+          account: payload.account,
+          name: payload.name,
+          password_hash: "",
+          power: payload.power,
+        });
+      }
     }).then((fn) => {
       unlistenFn = fn;
     });
@@ -144,9 +141,9 @@ export function Picker() {
     return () => {
       unlistenFn?.();
     };
-  }, []); // Empty deps — uses ref for latest state, listener is registered once.
+  }, [startRolling]);
 
-  // Allow Space key to trigger pick.
+  // ── Space key shortcut ────────────────────────────────────────
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === " " && !isRolling) {
@@ -159,6 +156,7 @@ export function Picker() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [handlePick, isRolling]);
 
+  // ── Render ────────────────────────────────────────────────────
   return (
     <div className="flex flex-col items-center justify-center h-full gap-8 no-select">
       {/* Result display area */}
@@ -195,7 +193,6 @@ export function Picker() {
                 {displayName}
               </motion.div>
 
-              {/* Show account info when result is revealed */}
               {result && (
                 <motion.p
                   initial={{ opacity: 0 }}
@@ -210,7 +207,6 @@ export function Picker() {
           )}
         </AnimatePresence>
 
-        {/* Initial prompt when nothing has been picked yet */}
         {displayName === null && (
           <motion.p
             initial={{ opacity: 0 }}
