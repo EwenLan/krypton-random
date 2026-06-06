@@ -13,7 +13,7 @@ use axum::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::db::{self, StudentAnswer};
 use crate::exam;
@@ -106,8 +106,16 @@ pub fn get_local_ip() -> String {
 
 /// Builds the axum router with REST API, WebSocket, and static file routes.
 fn build_router(state: Arc<ServerState>, remote_dist_path: &str, exam_dist_path: &str) -> Router {
-    let serve_dir = ServeDir::new(remote_dist_path);
-    let exam_serve_dir = ServeDir::new(exam_dist_path);
+    let serve_dir = ServeDir::new(remote_dist_path)
+        .append_index_html_on_directories(true)
+        .fallback(ServeFile::new(format!("{}/index.html", remote_dist_path)));
+    let exam_serve_dir = ServeDir::new(exam_dist_path)
+        .append_index_html_on_directories(true)
+        .fallback(ServeFile::new(format!("{}/index.html", exam_dist_path)));
+
+    // Sub-router for the exam web app at /exam/.
+    let exam_router = Router::new()
+        .fallback_service(exam_serve_dir);
 
     Router::new()
         // Existing routes (remote control).
@@ -120,8 +128,11 @@ fn build_router(state: Arc<ServerState>, remote_dist_path: &str, exam_dist_path:
         .route("/api/exam/analysis", post(api_exam_analysis))
         // WebSocket endpoint for real-time push.
         .route("/ws", get(ws_handler))
-        // Exam web app served at /exam/.
-        .nest_service("/exam", exam_serve_dir)
+        // Exam web app served at /exam (must be before fallback).
+        .route("/exam", get(|| async {
+            axum::response::Redirect::permanent("/exam/")
+        }))
+        .nest_service("/exam/", exam_router)
         // Remote control web app at / (fallback).
         .fallback_service(serve_dir)
         .with_state(state)
