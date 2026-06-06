@@ -1,5 +1,5 @@
 # 开发需求
-krypton-random -- 一个课堂上用于抽取学生的工具，分为krypton-random-desktop用于在教室屏幕上展示程序抽取结果，krypton-random-remote提供远程控制功能。
+krypton-random -- 一个课堂上用于抽取学生的工具，分为krypton-random-desktop用于在教室屏幕上展示程序抽取结果，krypton-random-remote提供远程控制功能。krypton-random-exam是AI测评系统。
 
 ## 第一阶段需求
 krypton-remote-desktop需要实现以下能力：
@@ -19,3 +19,17 @@ interface StudentInfo {
 
 krypton-random-remote需要实现以下能力：
 1. 支持远程控制抽取功能，在手机上可以控制krypton-remote-desktop的开始抽取，并且同步显示抽取结果。
+
+## 第二阶段需求
+krypton-random-desktop需要实现以下能力：
+1. 新增考试功能，进入考试页面后显示考试网页的网站地址和二维码
+2. 启动HTTPS服务器，显示krypton-random-exam提供的考试页面，并提供鉴权登录系统
+3. 支持随机从题库中抽取选择题数量，通过AJAX返回到krypton-random-exam中作为考试题目
+4. 支持考试结果评分，学生在krypton-random-exam完成作答后，将考试结果发送给krypton-random-desktop端，与题库中定义的答案对比后，将题目错误情况和评分返回给exam端
+5. 支持调用LLM API分析学生答题情况，并生成学生考试结果报告。这里调用DeepSeek的API进行分析
+
+krypton-random-exam需要实现以下能力：
+1. 支持学生鉴权。页面打开后展示登录页面，学生输入学号和密码，发送给krypton-random-desktop提供的鉴权功能，如果鉴权通过进入考试页面
+2. 支持考试页面。在鉴权通过后，展示考试内容，通过AJAX方式请求krypton-random-desktop返回指定数量的题目（考试题目都是四选一的选择题），学生可以在页面上作答并提交
+3. 支持显示考试结果。提交答案后，krypton-random-desktop返回考试结果，在页面上展示作答情况
+4. 支持显示AI分析结果。krypton-random-desktop调用LLM分析考试结果后，在界面上显示AI分析结果

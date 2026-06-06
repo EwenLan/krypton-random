@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use tower_http::services::ServeDir;
 
-use crate::db::{self};
+use crate::db::{self, StudentAnswer};
+use crate::exam;
 use crate::picker;
 
 /// Default port the HTTPS server listens on.
@@ -24,6 +26,7 @@ pub const SERVER_PORT: u16 = 8443;
 pub struct ServerState {
     pub db: Arc<Mutex<Connection>>,
     pub app_handle: AppHandle,
+    pub question_count: Arc<AtomicI32>,
 }
 
 /// Deserialized WebSocket message from a client.
@@ -102,15 +105,24 @@ pub fn get_local_ip() -> String {
 }
 
 /// Builds the axum router with REST API, WebSocket, and static file routes.
-fn build_router(state: Arc<ServerState>, remote_dist_path: &str) -> Router {
+fn build_router(state: Arc<ServerState>, remote_dist_path: &str, exam_dist_path: &str) -> Router {
     let serve_dir = ServeDir::new(remote_dist_path);
+    let exam_serve_dir = ServeDir::new(exam_dist_path);
 
     Router::new()
-        // REST API endpoints — reliable fallback when WebSocket is blocked by self-signed certs.
+        // Existing routes (remote control).
         .route("/api/pick", post(api_pick))
         .route("/api/students", get(api_get_students))
+        // Exam routes.
+        .route("/api/login", post(api_login))
+        .route("/api/exam/questions", get(api_exam_questions))
+        .route("/api/exam/submit", post(api_exam_submit))
+        .route("/api/exam/analysis", post(api_exam_analysis))
         // WebSocket endpoint for real-time push.
         .route("/ws", get(ws_handler))
+        // Exam web app served at /exam/.
+        .nest_service("/exam", exam_serve_dir)
+        // Remote control web app at / (fallback).
         .fallback_service(serve_dir)
         .with_state(state)
 }
@@ -178,6 +190,224 @@ async fn api_get_students(
 
     Json(serde_json::json!({ "data": list }))
 }
+
+// ── Exam API handlers ───────────────────────────────────────
+
+/// REST handler: authenticates a student for the exam.
+///
+/// Verifies account + password against the students table (bcrypt).
+/// Returns student info (without password hash) on success.
+async fn api_login(
+    State(state): State<Arc<ServerState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let account = body.get("account").and_then(|v| v.as_str()).unwrap_or("");
+    let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+
+    if account.is_empty() || password.is_empty() {
+        return Json(serde_json::json!({
+            "error": "学号和密码不能为空"
+        }));
+    }
+
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    match db::verify_student_login(&conn, account, password) {
+        Ok(student) => Json(serde_json::json!({
+            "account": student.account,
+            "name": student.name,
+            "power": student.power,
+        })),
+        Err(e) => Json(serde_json::json!({
+            "error": e
+        })),
+    }
+}
+
+/// REST handler: returns N random exam questions.
+///
+/// Query params: `count` (default 10). Questions are returned WITHOUT correct answers.
+async fn api_exam_questions(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    let default_count = state.question_count.load(Ordering::SeqCst);
+    let count: i32 = params
+        .get("count")
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(default_count)
+        .clamp(1, 50);
+
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    match exam::get_random_questions(&conn, count) {
+        Ok(questions) => {
+            // Strip correct_answer from the response for security.
+            let list: Vec<serde_json::Value> = questions
+                .into_iter()
+                .map(|q| {
+                    serde_json::json!({
+                        "id": q.id,
+                        "stem": q.stem,
+                        "option_a": q.option_a,
+                        "option_b": q.option_b,
+                        "option_c": q.option_c,
+                        "option_d": q.option_d,
+                    })
+                })
+                .collect();
+
+            Json(serde_json::json!({ "questions": list }))
+        }
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
+}
+
+/// REST handler: submits student answers and returns graded results.
+///
+/// Body: { "student_account": "...", "answers": [{"question_id": 1, "student_answer": "A"}, ...] }
+async fn api_exam_submit(
+    State(state): State<Arc<ServerState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let student_account = body.get("student_account").and_then(|v| v.as_str()).unwrap_or("");
+
+    let answers: Vec<StudentAnswer> = match body.get("answers") {
+        Some(arr) => {
+            arr.as_array()
+                .unwrap_or(&vec![])
+                .iter()
+                .filter_map(|a| {
+                    Some(StudentAnswer {
+                        question_id: a.get("question_id")?.as_i64()?,
+                        student_answer: a.get("student_answer")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        }
+        None => vec![],
+    };
+
+    if student_account.is_empty() || answers.is_empty() {
+        return Json(serde_json::json!({
+            "error": "参数不完整"
+        }));
+    }
+
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    match exam::grade_answers(&conn, &answers) {
+        Ok(grading_result) => {
+            // Persist the result.
+            let answers_json = serde_json::to_string(&grading_result.graded_answers).unwrap_or_default();
+            let result_id = db::save_exam_result(
+                &conn,
+                student_account,
+                grading_result.total_questions,
+                grading_result.correct_count,
+                grading_result.score,
+                &answers_json,
+            );
+
+            let mut response = serde_json::json!({
+                "correct_count": grading_result.correct_count,
+                "total_questions": grading_result.total_questions,
+                "score": grading_result.score,
+                "graded_answers": grading_result.graded_answers,
+            });
+
+            if let Ok(id) = result_id {
+                response["result_id"] = serde_json::json!(id);
+            }
+
+            Json(response)
+        }
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
+}
+
+/// REST handler: requests LLM analysis for a completed exam.
+///
+/// Body: { "result_id": 123, "student_name": "...", "api_key": "sk-..." }
+/// Questions and answers are looked up from the database.
+async fn api_exam_analysis(
+    State(state): State<Arc<ServerState>>,
+    Json(body): Json<serde_json::Value>,
+) -> Json<serde_json::Value> {
+    let result_id = body.get("result_id").and_then(|v| v.as_i64()).unwrap_or(0);
+    let student_name = body.get("student_name").and_then(|v| v.as_str()).unwrap_or("未知");
+    let api_key = body.get("api_key").and_then(|v| v.as_str()).unwrap_or("");
+
+    if api_key.is_empty() {
+        return Json(serde_json::json!({
+            "error": "请提供 DeepSeek API Key"
+        }));
+    }
+
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    // Load the exam result and associated questions.
+    let exam_result = match db::get_exam_result_by_id(&conn, result_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Json(serde_json::json!({ "error": "考试记录不存在" })),
+        Err(e) => return Json(serde_json::json!({ "error": format!("查询失败: {}", e) })),
+    };
+
+    let graded_answers: Vec<exam::GradedAnswer> =
+        serde_json::from_str(&exam_result.answers_json).unwrap_or_default();
+
+    // Load questions for context.
+    let questions: Vec<db::Question> = graded_answers
+        .iter()
+        .filter_map(|ga| db::get_question(&conn, ga.question_id).ok().flatten())
+        .collect();
+
+    // Call the LLM analysis module (created in Step 9).
+    match crate::llm::analyze_exam(
+        api_key,
+        student_name,
+        &questions,
+        &graded_answers,
+        &exam_result,
+    ) {
+        Ok(analysis) => {
+            // Persist the analysis.
+            let _ = db::update_exam_analysis(&conn, result_id, &analysis);
+            Json(serde_json::json!({ "analysis": analysis }))
+        }
+        Err(e) => Json(serde_json::json!({ "error": e })),
+    }
+}
+
+// ── WebSocket handler ───────────────────────────────────────
 
 /// WebSocket upgrade handler — establishes a persistent WS connection.
 async fn ws_handler(
@@ -428,9 +658,11 @@ fn add_firewall_rule() {
 pub fn start_server(
     db: Arc<Mutex<Connection>>,
     app_handle: AppHandle,
+    question_count: Arc<AtomicI32>,
     cert_path: String,
     key_path: String,
     remote_dist_path: String,
+    exam_dist_path: String,
 ) {
     // Try to open the Windows Firewall port so LAN devices can connect.
     add_firewall_rule();
@@ -443,9 +675,10 @@ pub fn start_server(
         let state = Arc::new(ServerState {
             db,
             app_handle,
+            question_count,
         });
 
-        let router = build_router(state, &remote_dist_path);
+        let router = build_router(state, &remote_dist_path, &exam_dist_path);
 
         // Load TLS certificate and key.
         let cert_pem = match std::fs::read_to_string(&cert_path) {

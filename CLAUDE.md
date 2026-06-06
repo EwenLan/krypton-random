@@ -7,6 +7,7 @@ krypton-random -- 一个课堂上用于抽取学生的工具
 
 ## 项目结构
 ├─krypton-random-desktop // 桌面端程序，用于在教室屏幕上显示
+├─krypton-random-exam    // AI测评系统
 └─krypton-random-remote  // 远端遥控页面，同一局域网内的手机访问页面可以遥控桌面端程序工作
 
 ## 代码风格与规范
@@ -18,4 +19,4 @@ krypton-random -- 一个课堂上用于抽取学生的工具
 ## 架构与设计约束
 - 安全：涉及密码的部分遵循当前主流安全设计，禁止使用DES、MD5等不安全算法。服务端采用HTTPS链接，采用自签名证书
 - 设计：这是一个演示项目，只需要实现必要的业务能力
-- 架构：这是一个桌面程序，包括krypton-random-desktop桌面端程序，krypton-random-remote远端遥控页面
+- 架构：这是一个桌面程序，包括krypton-random-desktop桌面端程序，krypton-random-remote远端遥控页面，krypton-random-exam是AI测评系统

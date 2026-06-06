@@ -25,6 +25,7 @@ dist-ssr
 
 # Build artifacts
 krypton-random-desktop/src-tauri/remote-dist/
+krypton-random-desktop/src-tauri/exam-dist/
 *.db
 *.db-journal
 *.db-wal

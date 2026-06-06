@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 use tauri::State;
@@ -6,9 +7,14 @@ use crate::db::{self, StudentInfo};
 use crate::picker;
 use crate::server;
 
+/// Default number of exam questions.
+const DEFAULT_QUESTION_COUNT: i32 = 10;
+
 /// Shared application state accessible from both Tauri commands and the axum server.
 pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
+    /// Number of questions to include in each exam (configurable by teacher).
+    pub question_count: Arc<AtomicI32>,
 }
 
 /// Picks a random student using weighted probability.
@@ -96,4 +102,34 @@ pub fn delete_student(state: State<AppState>, account: String) -> Result<(), Str
 pub fn get_server_url() -> String {
     let ip = server::get_local_ip();
     format!("https://{}:{}", ip, server::SERVER_PORT)
+}
+
+/// Returns the HTTPS server URL for the exam page.
+///
+/// The format is `https://<local-ip>:<port>/exam`.
+#[tauri::command]
+pub fn get_exam_url() -> String {
+    let ip = server::get_local_ip();
+    format!("https://{}:{}/exam", ip, server::SERVER_PORT)
+}
+
+/// Sets the number of questions to include in each exam.
+#[tauri::command]
+pub fn set_question_count(state: State<AppState>, count: i32) -> Result<(), String> {
+    if !(1..=50).contains(&count) {
+        return Err("题目数量必须在 1-50 之间".to_string());
+    }
+    state.question_count.store(count, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Returns the current question count setting.
+#[tauri::command]
+pub fn get_question_count(state: State<AppState>) -> i32 {
+    state.question_count.load(Ordering::SeqCst)
+}
+
+/// Gets the current question count from the AppState (for axum handlers).
+pub fn get_question_count_from_state(state: &AppState) -> i32 {
+    state.question_count.load(Ordering::SeqCst)
 }
