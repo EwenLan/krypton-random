@@ -5,8 +5,8 @@ use axum::{
         ws::{Message as WsMessage, WebSocket, WebSocketUpgrade},
         State,
     },
-    response::IntoResponse,
-    routing::get,
+    response::{IntoResponse, Json},
+    routing::{get, post},
     Router,
 };
 use rusqlite::Connection;
@@ -101,14 +101,82 @@ pub fn get_local_ip() -> String {
         .unwrap_or_else(|_| "127.0.0.1".to_string())
 }
 
-/// Builds the axum router with WebSocket and static file routes.
+/// Builds the axum router with REST API, WebSocket, and static file routes.
 fn build_router(state: Arc<ServerState>, remote_dist_path: &str) -> Router {
     let serve_dir = ServeDir::new(remote_dist_path);
 
     Router::new()
+        // REST API endpoints — reliable fallback when WebSocket is blocked by self-signed certs.
+        .route("/api/pick", post(api_pick))
+        .route("/api/students", get(api_get_students))
+        // WebSocket endpoint for real-time push.
         .route("/ws", get(ws_handler))
         .fallback_service(serve_dir)
         .with_state(state)
+}
+
+/// REST handler: triggers a pick and returns the result as JSON.
+async fn api_pick(
+    State(state): State<Arc<ServerState>>,
+) -> Json<serde_json::Value> {
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    let picked = picker::pick_student(&conn);
+
+    // Notify the desktop UI via Tauri event.
+    let event_data = picked.as_ref().map(|s| serde_json::json!({
+        "account": s.account,
+        "name": s.name,
+        "power": s.power,
+    }));
+    let _ = state.app_handle.emit("pick-result", event_data);
+
+    match picked {
+        Some(s) => Json(serde_json::json!({
+            "account": s.account,
+            "name": s.name,
+            "power": s.power,
+        })),
+        None => Json(serde_json::json!({
+            "error": "没有可抽取的学生"
+        })),
+    }
+}
+
+/// REST handler: returns all students (without password hashes).
+async fn api_get_students(
+    State(state): State<Arc<ServerState>>,
+) -> Json<serde_json::Value> {
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": format!("Database error: {}", e)
+            }));
+        }
+    };
+
+    let students = db::get_all_students(&conn).unwrap_or_default();
+
+    let list: Vec<serde_json::Value> = students
+        .into_iter()
+        .map(|s| {
+            serde_json::json!({
+                "account": s.account,
+                "name": s.name,
+                "power": s.power,
+            })
+        })
+        .collect();
+
+    Json(serde_json::json!({ "data": list }))
 }
 
 /// WebSocket upgrade handler — establishes a persistent WS connection.
@@ -290,7 +358,7 @@ async fn send_students_list(state: &Arc<ServerState>, socket: &mut WebSocket) {
     let _ = socket.send(WsMessage::Text(json.into())).await;
 }
 
-/// Starts the HTTPS server in a background tokio task.
+/// Starts the HTTPS server in a dedicated background thread with its own tokio runtime.
 ///
 /// The server listens on all interfaces on the configured port.
 /// It serves the krypton-random-remote static files and WebSocket connections.
@@ -301,7 +369,11 @@ pub fn start_server(
     key_path: String,
     remote_dist_path: String,
 ) {
-    tokio::spawn(async move {
+    std::thread::spawn(move || {
+        // Create a dedicated tokio runtime for the axum server
+        // because Tauri's main thread does not provide one.
+        let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
+        rt.block_on(async move {
         let state = Arc::new(ServerState {
             db,
             app_handle,
@@ -373,5 +445,6 @@ pub fn start_server(
         {
             eprintln!("HTTPS server error: {}", e);
         }
+        });
     });
 }

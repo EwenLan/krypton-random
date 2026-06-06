@@ -1,37 +1,29 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback } from "react";
 
-/** WebSocket message types received from the desktop server. */
-type ServerMessage =
-  | { type: "pick_result"; data: { account: string; name: string; power: number } | null }
-  | { type: "students_list"; data: { account: string; name: string; power: number }[] }
-  | { type: "error"; message: string };
-
-/** WebSocket message sent to the desktop server to trigger a pick. */
-interface PickMessage {
-  type: "pick";
+/** API response from POST /api/pick */
+interface PickApiResponse {
+  account?: string;
+  name?: string;
+  power?: number;
+  error?: string;
 }
 
-/** Possible connection states for the WebSocket. */
-type ConnectionState = "connecting" | "connected" | "disconnected";
-
-/**
- * Builds the WebSocket URL using the current page's host.
- * The protocol is always wss (the desktop serves HTTPS).
- */
-function getWsUrl(): string {
-  return `wss://${window.location.host}/ws`;
+/** Builds the base API URL using the current page's host. */
+function getApiBase(): string {
+  return `https://${window.location.host}`;
 }
 
 /**
  * Remote control page for Krypton Random.
  *
- * Connects to the desktop app's WebSocket server and provides
- * a mobile-friendly interface to trigger random student picks.
+ * Uses REST API (POST /api/pick) to trigger random student picks
+ * from a mobile device on the same LAN. REST works reliably even with
+ * self-signed certificates, unlike WebSocket which mobile browsers
+ * often block for wss:// connections.
  */
 export default function Home() {
-  const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [result, setResult] = useState<{
     account: string;
     name: string;
@@ -39,97 +31,11 @@ export default function Home() {
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPicking, setIsPicking] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [serverOnline, setServerOnline] = useState<boolean | null>(null);
 
-  /** Connect to the WebSocket server with automatic reconnection. */
-  const connect = useCallback(() => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      return;
-    }
-
-    setConnectionState("connecting");
-
-    const url = getWsUrl();
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      setConnectionState("connected");
-      setError(null);
-    };
-
-    ws.onmessage = (event: MessageEvent) => {
-      try {
-        const msg: ServerMessage = JSON.parse(event.data as string);
-        handleServerMessage(msg);
-      } catch {
-        // Ignore malformed messages.
-      }
-    };
-
-    ws.onclose = () => {
-      setConnectionState("disconnected");
-      wsRef.current = null;
-
-      // Reconnect after a delay.
-      if (reconnectTimerRef.current === null) {
-        reconnectTimerRef.current = setTimeout(() => {
-          reconnectTimerRef.current = null;
-          connect();
-        }, 3000);
-      }
-    };
-
-    ws.onerror = () => {
-      // The onclose handler will fire after this.
-    };
-  }, []);
-
-  /** Initial connection on mount, cleanup on unmount. */
-  useEffect(() => {
-    connect();
-
-    return () => {
-      if (reconnectTimerRef.current !== null) {
-        clearTimeout(reconnectTimerRef.current);
-      }
-      wsRef.current?.close();
-    };
-  }, [connect]);
-
-  /** Processes incoming server messages. */
-  const handleServerMessage = useCallback((msg: ServerMessage) => {
-    switch (msg.type) {
-      case "pick_result": {
-        setIsPicking(false);
-        if (msg.data) {
-          setResult(msg.data);
-          setError(null);
-        } else {
-          setError("没有可抽取的学生");
-        }
-        break;
-      }
-      case "error": {
-        setIsPicking(false);
-        setError(msg.message);
-        break;
-      }
-      default:
-        break;
-    }
-  }, []);
-
-  /** Sends a pick command to the desktop server. */
-  const handlePick = useCallback(() => {
-    if (connectionState !== "connected" || isPicking) {
-      return;
-    }
-
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setError("未连接到服务器");
+  /** Sends a pick request via REST API. */
+  const handlePick = useCallback(async () => {
+    if (isPicking) {
       return;
     }
 
@@ -137,9 +43,31 @@ export default function Home() {
     setResult(null);
     setError(null);
 
-    const message: PickMessage = { type: "pick" };
-    ws.send(JSON.stringify(message));
-  }, [connectionState, isPicking]);
+    try {
+      const response = await fetch(`${getApiBase()}/api/pick`, {
+        method: "POST",
+      });
+
+      const data: PickApiResponse = await response.json();
+
+      if (data.error) {
+        setError(data.error);
+        setServerOnline(true);
+      } else if (data.name) {
+        setResult({
+          account: data.account ?? "",
+          name: data.name,
+          power: data.power ?? 0,
+        });
+        setServerOnline(true);
+      }
+    } catch (err) {
+      setServerOnline(false);
+      setError("无法连接到服务器，请确认电脑已启动并连接同一网络");
+    } finally {
+      setIsPicking(false);
+    }
+  }, [isPicking]);
 
   return (
     <div className="flex flex-col items-center justify-center min-h-screen bg-gradient-to-b from-slate-900 via-indigo-950 to-slate-900 text-white px-6 font-sans">
@@ -149,23 +77,23 @@ export default function Home() {
         <p className="text-sm text-white/40 mt-1">课堂随机抽取 · 远程控制</p>
       </div>
 
-      {/* Connection status indicator */}
+      {/* Server status indicator */}
       <div className="mb-8 flex items-center gap-2">
         <span
           className={`w-2.5 h-2.5 rounded-full ${
-            connectionState === "connected"
+            serverOnline === true
               ? "bg-green-400"
-              : connectionState === "connecting"
-                ? "bg-amber-400 animate-pulse"
-                : "bg-red-400"
+              : serverOnline === false
+                ? "bg-red-400"
+                : "bg-amber-400 animate-pulse"
           }`}
         />
         <span className="text-xs text-white/50">
-          {connectionState === "connected"
+          {serverOnline === true
             ? "已连接"
-            : connectionState === "connecting"
-              ? "连接中..."
-              : "未连接"}
+            : serverOnline === false
+              ? "未连接"
+              : "就绪"}
         </span>
       </div>
 
@@ -183,7 +111,9 @@ export default function Home() {
             <p className="text-sm text-white/40 mt-2">{result.account}</p>
           </div>
         ) : error ? (
-          <div className="text-lg text-red-400/80">{error}</div>
+          <div className="text-base text-red-400/80 max-w-xs text-center">
+            {error}
+          </div>
         ) : (
           <div className="text-lg text-white/20">点击按钮开始抽取</div>
         )}
@@ -193,9 +123,9 @@ export default function Home() {
       <button
         type="button"
         onClick={handlePick}
-        disabled={connectionState !== "connected" || isPicking}
+        disabled={isPicking}
         className={`w-32 h-32 rounded-full flex items-center justify-center text-xl font-bold shadow-2xl transition-all duration-300 active:scale-95 ${
-          connectionState !== "connected" || isPicking
+          isPicking
             ? "bg-white/10 text-white/30 cursor-not-allowed"
             : "bg-gradient-to-br from-indigo-500 to-purple-600 text-white active:from-indigo-400 active:to-purple-500 shadow-indigo-500/25 cursor-pointer"
         }`}
@@ -203,15 +133,11 @@ export default function Home() {
         {isPicking ? "..." : "抽取"}
       </button>
 
-      {/* Reconnect button (shown when disconnected) */}
-      {connectionState === "disconnected" && (
-        <button
-          type="button"
-          onClick={connect}
-          className="mt-4 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm text-white/70 transition-colors cursor-pointer"
-        >
-          重新连接
-        </button>
+      {/* Try-again hint when disconnected */}
+      {serverOnline === false && (
+        <p className="mt-6 text-xs text-white/30 max-w-xs text-center">
+          提示：请确认手机与电脑连接同一Wi-Fi，且电脑端程序已启动
+        </p>
       )}
     </div>
   );
