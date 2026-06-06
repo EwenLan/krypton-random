@@ -13,7 +13,7 @@ use axum::{
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 use crate::db::{self, StudentAnswer};
 use crate::exam;
@@ -107,14 +107,17 @@ pub fn get_local_ip() -> String {
 /// Builds the axum router with REST API, WebSocket, and static file routes.
 fn build_router(state: Arc<ServerState>, remote_dist_path: &str, exam_dist_path: &str) -> Router {
     let serve_dir = ServeDir::new(remote_dist_path)
-        .append_index_html_on_directories(true)
-        .fallback(ServeFile::new(format!("{}/index.html", remote_dist_path)));
+        .append_index_html_on_directories(true);
     let exam_serve_dir = ServeDir::new(exam_dist_path)
-        .append_index_html_on_directories(true)
-        .fallback(ServeFile::new(format!("{}/index.html", exam_dist_path)));
+        .append_index_html_on_directories(true);
 
     // Sub-router for the exam web app at /exam/.
+    // ServeDir doesn't serve index.html for the root path ("/"),
+    // so we add an explicit route for it.
+    let remote_index_path = format!("{}/index.html", remote_dist_path);
+    let exam_index_path = format!("{}/index.html", exam_dist_path);
     let exam_router = Router::new()
+        .route_service("/", tower_http::services::ServeFile::new(exam_index_path))
         .fallback_service(exam_serve_dir);
 
     Router::new()
@@ -133,7 +136,8 @@ fn build_router(state: Arc<ServerState>, remote_dist_path: &str, exam_dist_path:
             axum::response::Redirect::permanent("/exam/")
         }))
         .nest_service("/exam/", exam_router)
-        // Remote control web app at / (fallback).
+        // Remote web app at / (explicit root index + fallback).
+        .route_service("/", tower_http::services::ServeFile::new(remote_index_path))
         .fallback_service(serve_dir)
         .with_state(state)
 }
