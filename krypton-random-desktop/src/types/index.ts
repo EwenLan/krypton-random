@@ -15,4 +15,4 @@ export interface StudentFormData {
 }
 
 /** The possible views/pages in the desktop app. */
-export type AppView = "picker" | "student-manager" | "settings" | "exam";
+export type AppView = "picker" | "student-manager" | "settings";

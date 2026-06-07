@@ -20,7 +20,6 @@ interface MenuItem {
 const MENU_ITEMS: MenuItem[] = [
   { view: "picker", label: "🎯 课堂抽取" },
   { view: "student-manager", label: "👥 学生管理" },
-  { view: "exam", label: "📝 考试" },
   { view: "settings", label: "📱 远程控制" },
 ];
 
