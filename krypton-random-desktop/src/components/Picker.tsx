@@ -44,7 +44,13 @@ function speakStudentName(name: string): void {
 
   utterance.onstart = () => log("Playback started");
   utterance.onend = () => log("Playback finished");
-  utterance.onerror = (e) => log(`Playback error: ${e.error}`);
+  // "interrupted" is expected — it's caused by our own cancel() call
+  // stopping the previous utterance before starting the new one.
+  utterance.onerror = (e) => {
+    if (e.error !== "interrupted") {
+      log(`Playback error: ${e.error}`);
+    }
+  };
 
   const voices = window.speechSynthesis.getVoices();
   log(`Available voices: ${voices.length}`);
