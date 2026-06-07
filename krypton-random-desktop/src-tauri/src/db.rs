@@ -12,8 +12,8 @@ pub struct StudentInfo {
     pub power: i32,
 }
 
-/// Initializes the database by creating the `students` table if it does not exist
-/// and seeding sample data when the table is empty.
+/// Initializes the database by creating the `students` table if it does not exist,
+/// migrating from old schemas, and seeding sample data when the table is empty.
 pub fn init_db(conn: &Connection) -> SqliteResult<()> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS students (
@@ -24,11 +24,44 @@ pub fn init_db(conn: &Connection) -> SqliteResult<()> {
         [],
     )?;
 
+    // Migrate from old schema that had a password_hash column.
+    migrate_students_table(conn)?;
+
     // Seed sample data on first launch when the table is empty.
     let student_count: i64 = conn.query_row("SELECT COUNT(*) FROM students", [], |row| row.get(0))?;
     if student_count == 0 {
         seed_sample_data(conn)?;
     }
+
+    Ok(())
+}
+
+/// Migrates the students table from the old schema (with password_hash) to the new one.
+fn migrate_students_table(conn: &Connection) -> SqliteResult<()> {
+    // Check if the password_hash column still exists.
+    let mut stmt = conn.prepare("PRAGMA table_info(students)")?;
+    let has_password: bool = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .filter_map(|r| r.ok())
+        .any(|name| name == "password_hash");
+
+    if !has_password {
+        return Ok(());
+    }
+
+    // Recreate the table without password_hash, preserving data.
+    conn.execute_batch(
+        "CREATE TABLE students_new (
+            account TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            power INTEGER NOT NULL DEFAULT 0 CHECK(power >= 0 AND power <= 100)
+        );
+        INSERT INTO students_new (account, name, power)
+            SELECT account, name, power FROM students;
+        DROP TABLE students;
+        ALTER TABLE students_new RENAME TO students;",
+    )?;
 
     Ok(())
 }

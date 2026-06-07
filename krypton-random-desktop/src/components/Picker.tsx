@@ -14,15 +14,8 @@ const ROLL_INTERVAL_MS = 80;
 /** Text displayed when no eligible students exist. */
 const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
 
-/** Edge TTS endpoint — free, no API key required. */
-const EDGE_TTS_URL =
-  "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-
-/** Neural voice ID for Chinese (Mandarin) — Xiaoxiao, natural female voice. */
+/** Neural voice ID for Chinese (Mandarin). */
 const TTS_VOICE = "zh-CN-XiaoxiaoNeural";
-
-/** Audio output format. */
-const TTS_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 
 /** Pitch adjustment: default. */
 const TTS_PITCH = "+0Hz";
@@ -31,12 +24,13 @@ const TTS_PITCH = "+0Hz";
 let currentAudio: HTMLAudioElement | null = null;
 
 /**
- * Speaks the given text aloud using Microsoft Edge TTS (Xiaoxiao neural voice).
+ * Speaks the given text aloud via our backend's /api/tts proxy.
  *
- * This endpoint is the same one used by Edge's "Read Aloud" feature.
- * It is free, requires no API key, and produces high-quality neural speech.
+ * The proxy forwards the SSML to Microsoft Edge TTS (Xiaoxiao neural voice),
+ * which is free and requires no API key. The proxy avoids CORS issues that
+ * would occur when calling Edge TTS directly from the webview.
  *
- * Falls back to the Web Speech API if the network request fails.
+ * Falls back to the Web Speech API if the request fails.
  */
 async function speakStudentName(name: string): Promise<void> {
   const tts = loadTtsSettings();
@@ -60,13 +54,10 @@ async function speakStudentName(name: string): Promise<void> {
 </speak>`.trim();
 
   try {
-    const response = await fetch(EDGE_TTS_URL, {
+    const response = await fetch("/api/tts", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/ssml+xml",
-        "X-Microsoft-OutputFormat": TTS_OUTPUT_FORMAT,
-      },
-      body: ssml,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ssml }),
     });
 
     if (!response.ok) {

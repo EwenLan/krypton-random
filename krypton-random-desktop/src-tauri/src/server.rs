@@ -107,6 +107,7 @@ fn build_router(state: Arc<ServerState>, remote_dist_path: &str) -> Router {
     Router::new()
         .route("/api/pick", post(api_pick))
         .route("/api/students", get(api_get_students))
+        .route("/api/tts", post(api_tts))
         .route("/ws", get(ws_handler))
         .route_service("/", tower_http::services::ServeFile::new(remote_index_path))
         .fallback_service(serve_dir)
@@ -174,6 +175,60 @@ async fn api_get_students(
         .collect();
 
     Json(serde_json::json!({ "data": list }))
+}
+
+/// REST handler: proxies a TTS request to Microsoft Edge TTS (free, no API key).
+///
+/// Receives SSML in the request body and returns audio/mpeg bytes.
+/// This avoids CORS issues when calling Edge TTS directly from the browser.
+async fn api_tts(
+    Json(body): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, (axum::http::StatusCode, String)> {
+    let ssml: String = body
+        .get("ssml")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| {
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                "Missing ssml field".to_string(),
+            )
+        })?;
+
+    // Call Edge TTS in a blocking task to avoid holding up the async runtime.
+    let audio_bytes = tokio::task::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::new();
+        let response = client
+            .post("https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4")
+            .header("Content-Type", "application/ssml+xml")
+            .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+            .header("User-Agent", "Mozilla/5.0")
+            .body(ssml)
+            .send()
+            .map_err(|e| format!("Edge TTS request failed: {}", e))?;
+
+        if !response.status().is_success() {
+            return Err(format!("Edge TTS returned {}", response.status()));
+        }
+
+        response
+            .bytes()
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed to read response: {}", e))
+    })
+    .await
+    .map_err(|e| {
+        (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("TTS task failed: {}", e),
+        )
+    })?
+    .map_err(|e| (axum::http::StatusCode::BAD_GATEWAY, e))?;
+
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "audio/mpeg")],
+        audio_bytes,
+    ))
 }
 
 /// WebSocket upgrade handler.
