@@ -82,44 +82,52 @@ pub fn get_server_url() -> String {
     format!("https://{}:{}", ip, server::SERVER_PORT)
 }
 
-/// Calls Microsoft Edge TTS and returns the audio as a base64-encoded MP3 string.
+/// Calls Microsoft Edge TTS via PowerShell and returns the audio as a base64 data URL.
 ///
-/// Uses Tauri IPC instead of the webview's fetch() — avoids CORS and
-/// self-signed certificate issues that would block direct browser requests.
+/// Uses PowerShell's Invoke-WebRequest (Windows built-in TLS) to avoid all
+/// Rust HTTP client TLS configuration issues.
 #[tauri::command]
 pub fn tts_speak(ssml: String) -> Result<String, String> {
-    eprintln!("[TTS] Requesting Edge TTS...");
+    eprintln!("[TTS] Requesting Edge TTS via PowerShell...");
 
-    let client = reqwest::blocking::Client::new();
-    let response = client
-        .post("https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4")
-        .header("Content-Type", "application/ssml+xml")
-        .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
-        .header("User-Agent", "Mozilla/5.0")
-        .body(ssml)
-        .send()
-        .map_err(|e| {
-            let msg = format!("Edge TTS request failed: {}", e);
-            eprintln!("[TTS] ERROR: {}", msg);
-            msg
-        })?;
+    // Write SSML to a temp file (avoids PowerShell escaping nightmares).
+    let tmp_dir = std::env::temp_dir();
+    let ssml_path = tmp_dir.join("krypton-tts-ssml.xml");
+    let mp3_path = tmp_dir.join("krypton-tts-audio.mp3");
 
-    let status = response.status();
-    eprintln!("[TTS] Response status: {}", status);
+    std::fs::write(&ssml_path, &ssml)
+        .map_err(|e| format!("Failed to write SSML temp file: {}", e))?;
 
-    if !status.is_success() {
-        let msg = format!("Edge TTS returned {}", status);
-        eprintln!("[TTS] ERROR: {}", msg);
-        return Err(msg);
+    // Build the PowerShell command.
+    let ps_script = format!(
+        r#"$body = Get-Content -Path "{}" -Raw -Encoding UTF8; $r = Invoke-WebRequest -Uri "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4" -Method Post -ContentType "application/ssml+xml" -Headers @{{"X-Microsoft-OutputFormat"="audio-24khz-48kbitrate-mono-mp3";"User-Agent"="Mozilla/5.0"}} -Body $body; [IO.File]::WriteAllBytes("{}", $r.Content)"#,
+        ssml_path.display(), mp3_path.display()
+    );
+
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+        .output()
+        .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
+
+    // Clean up SSML temp file.
+    let _ = std::fs::remove_file(&ssml_path);
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        eprintln!("[TTS] PowerShell error: {}", stderr);
+        return Err(format!("PowerShell failed: {}", stderr.trim()));
     }
 
-    let bytes = response
-        .bytes()
-        .map_err(|e| {
-            let msg = format!("Failed to read TTS response: {}", e);
-            eprintln!("[TTS] ERROR: {}", msg);
-            msg
-        })?;
+    // Read the MP3 file.
+    let bytes = std::fs::read(&mp3_path)
+        .map_err(|e| format!("Failed to read MP3 temp file: {}", e))?;
+
+    // Clean up MP3 temp file.
+    let _ = std::fs::remove_file(&mp3_path);
+
+    if bytes.is_empty() {
+        return Err("Edge TTS returned empty response".to_string());
+    }
 
     let len = bytes.len();
     eprintln!("[TTS] Success — {} bytes of audio", len);
