@@ -105,11 +105,17 @@ export function TtsSettings() {
             <select
               value={settings.voiceURI}
               onChange={(e) => update({ voiceURI: e.target.value })}
-              className="w-full px-3 py-2.5 rounded-lg bg-white/10 border border-white/10 text-white text-sm outline-none focus:border-indigo-400 transition-colors appearance-none cursor-pointer"
+              className="w-full px-3 py-2.5 rounded-lg bg-slate-700 border border-white/10 text-white text-sm outline-none focus:border-indigo-400 transition-colors cursor-pointer"
             >
-              <option value="">自动选择（优先中文）</option>
+              <option value="" className="bg-slate-700 text-white">
+                自动选择（优先中文）
+              </option>
               {voices.map((v) => (
-                <option key={v.uri} value={v.uri}>
+                <option
+                  key={v.uri}
+                  value={v.uri}
+                  className="bg-slate-700 text-white"
+                >
                   {v.name} ({v.lang})
                 </option>
               ))}
