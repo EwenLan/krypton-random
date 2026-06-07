@@ -14,67 +14,46 @@ const ROLL_INTERVAL_MS = 80;
 /** Text displayed when no eligible students exist. */
 const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
 
-/** Neural voice ID for Chinese (Mandarin). */
-const TTS_VOICE = "zh-CN-XiaoxiaoNeural";
-
-/** Pitch adjustment: default. */
-const TTS_PITCH = "+0Hz";
-
-// Track the active audio element so we can cancel it.
-let currentAudio: HTMLAudioElement | null = null;
-
 /**
- * Speaks the given text aloud via our backend's /api/tts proxy.
+ * Speaks the given text aloud using the system Web Speech API.
  *
- * The proxy forwards the SSML to Microsoft Edge TTS (Xiaoxiao neural voice),
- * which is free and requires no API key. The proxy avoids CORS issues that
- * would occur when calling Edge TTS directly from the webview.
- *
- * Falls back to the Web Speech API if the request fails.
+ * Settings (enabled, prefix, suffix, speed, volume) are read from localStorage
+ * and applied immediately.
  */
-async function speakStudentName(name: string): Promise<void> {
+function speakStudentName(name: string): void {
   const tts = loadTtsSettings();
   if (!tts.enabled) return;
 
   const text = buildTtsText(name, tts);
 
-  // Cancel any previously playing audio.
-  if (currentAudio) {
-    currentAudio.pause();
-    currentAudio = null;
+  // Cancel any ongoing speech before starting a new one.
+  window.speechSynthesis.cancel();
+
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.rate = tts.speed;
+  utterance.volume = tts.volume;
+
+  // Try to select a Chinese voice for natural pronunciation.
+  const voices = window.speechSynthesis.getVoices();
+  const chineseVoice = voices.find(
+    (v) => v.lang.startsWith("zh") && v.localService
+  );
+  if (chineseVoice) {
+    utterance.voice = chineseVoice;
   }
 
-  const ssml = `
-<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">
-  <voice name="${TTS_VOICE}">
-    <prosody rate="${tts.speed}" pitch="${TTS_PITCH}" volume="${Math.round(tts.volume * 100)}">
-      ${text}
-    </prosody>
-  </voice>
-</speak>`.trim();
-
-  try {
-    // Use Tauri IPC to call Edge TTS — avoids CORS and self-signed cert issues
-    // that would block direct fetch() from the webview.
-    const dataUrl: string = await invoke("tts_speak", { ssml });
-
-    const audio = new Audio(dataUrl);
-    audio.volume = tts.volume;
-    currentAudio = audio;
-
-    audio.onended = () => {
-      currentAudio = null;
+  // Voices may load asynchronously; retry once on first call.
+  if (voices.length === 0) {
+    window.speechSynthesis.onvoiceschanged = () => {
+      const updated = window.speechSynthesis.getVoices();
+      const cn = updated.find((v) => v.lang.startsWith("zh") && v.localService);
+      if (cn) utterance.voice = cn;
+      window.speechSynthesis.speak(utterance);
     };
-
-    await audio.play();
-  } catch {
-    // Fallback to Web Speech API on network failure.
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = tts.speed;
-    utterance.volume = tts.volume;
-    window.speechSynthesis.speak(utterance);
+    return;
   }
+
+  window.speechSynthesis.speak(utterance);
 }
 
 /** Minimal data needed from a remote pick event. */
