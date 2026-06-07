@@ -10,6 +10,8 @@ export interface TtsSettings {
   speed: number;
   /** Speech volume: 0.0 (silent) to 1.0 (max). Default 1.0. */
   volume: number;
+  /** URI of the preferred voice (empty = auto-select Chinese). */
+  voiceURI: string;
 }
 
 const STORAGE_KEY = "krypton-tts-settings";
@@ -21,6 +23,7 @@ const DEFAULTS: TtsSettings = {
   suffix: "",
   speed: 0.9,
   volume: 1.0,
+  voiceURI: "",
 };
 
 /** Reads TTS settings from localStorage, filling in defaults for missing keys. */

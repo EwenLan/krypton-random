@@ -53,14 +53,24 @@ function speakStudentName(name: string): void {
     log(`  Voice: ${v.name} (${v.lang}) local=${v.localService} default=${v.default}`);
   }
 
-  const chineseVoice = voices.find(
-    (v) => v.lang.startsWith("zh") && v.localService
-  );
-  if (chineseVoice) {
-    utterance.voice = chineseVoice;
-    log(`Selected: ${chineseVoice.name} (${chineseVoice.lang})`);
-  } else {
-    log("No Chinese voice found, using default");
+  // Use the user-selected voice, or auto-select Chinese if not set.
+  if (tts.voiceURI) {
+    const selected = voices.find((v) => v.voiceURI === tts.voiceURI);
+    if (selected) {
+      utterance.voice = selected;
+      log(`Selected: ${selected.name} (${selected.lang})`);
+    }
+  }
+  if (!utterance.voice) {
+    const chineseVoice = voices.find(
+      (v) => v.lang.startsWith("zh") && v.localService
+    );
+    if (chineseVoice) {
+      utterance.voice = chineseVoice;
+      log(`Auto-selected: ${chineseVoice.name} (${chineseVoice.lang})`);
+    } else {
+      log("No Chinese voice found, using default");
+    }
   }
 
   if (voices.length === 0) {
@@ -74,8 +84,15 @@ function speakStudentName(name: string): void {
       spoken = true;
       const updated = window.speechSynthesis.getVoices();
       log(`Voices loaded (delayed): ${updated.length}`);
-      const cn = updated.find((v) => v.lang.startsWith("zh") && v.localService);
-      if (cn) utterance.voice = cn;
+      // Use user-selected voice or auto-select Chinese.
+      if (tts.voiceURI) {
+        const sel = updated.find((v) => v.voiceURI === tts.voiceURI);
+        if (sel) utterance.voice = sel;
+      }
+      if (!utterance.voice) {
+        const cn = updated.find((v) => v.lang.startsWith("zh") && v.localService);
+        if (cn) utterance.voice = cn;
+      }
       window.speechSynthesis.speak(utterance);
     };
     return;

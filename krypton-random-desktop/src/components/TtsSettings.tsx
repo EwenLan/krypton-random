@@ -13,13 +13,40 @@ import {
  * - Set prefix and suffix text around the student name
  * - Adjust speech speed and volume
  */
+/** Describes an available speech synthesis voice. */
+interface VoiceOption {
+  uri: string;
+  name: string;
+  lang: string;
+}
+
 export function TtsSettings() {
   const [settings, setSettings] = useState<TtsSettings>(loadTtsSettings);
+  const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [saved, setSaved] = useState(false);
 
-  // Load settings on mount.
+  // Load settings + available voices on mount.
   useEffect(() => {
     setSettings(loadTtsSettings());
+
+    const loadVoices = () => {
+      const available = window.speechSynthesis.getVoices();
+      if (available.length > 0) {
+        setVoices(
+          available.map((v) => ({
+            uri: v.voiceURI,
+            name: v.name,
+            lang: v.lang,
+          }))
+        );
+      }
+    };
+
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+    return () => {
+      window.speechSynthesis.onvoiceschanged = null;
+    };
   }, []);
 
   const update = useCallback(
@@ -67,6 +94,30 @@ export function TtsSettings() {
               />
             </button>
           </div>
+        </div>
+
+        {/* ── Voice selection ─────────────────────────────── */}
+        <div className="bg-white/5 rounded-xl p-5 border border-white/10">
+          <p className="text-sm font-medium mb-3">播报音色</p>
+          {voices.length === 0 ? (
+            <p className="text-xs text-white/30">正在加载语音列表...</p>
+          ) : (
+            <select
+              value={settings.voiceURI}
+              onChange={(e) => update({ voiceURI: e.target.value })}
+              className="w-full px-3 py-2.5 rounded-lg bg-white/10 border border-white/10 text-white text-sm outline-none focus:border-indigo-400 transition-colors appearance-none cursor-pointer"
+            >
+              <option value="">自动选择（优先中文）</option>
+              {voices.map((v) => (
+                <option key={v.uri} value={v.uri}>
+                  {v.name} ({v.lang})
+                </option>
+              ))}
+            </select>
+          )}
+          <p className="text-xs text-white/30 mt-2">
+            选择"自动"时将优先使用系统中文语音
+          </p>
         </div>
 
         {/* ── Prefix / Suffix ────────────────────────────── */}
