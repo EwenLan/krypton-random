@@ -84,10 +84,12 @@ pub fn get_server_url() -> String {
 
 /// Calls Microsoft Edge TTS and returns the audio as a base64-encoded MP3 string.
 ///
-/// This uses Tauri IPC instead of the webview's fetch(), avoiding CORS and
+/// Uses Tauri IPC instead of the webview's fetch() — avoids CORS and
 /// self-signed certificate issues that would block direct browser requests.
 #[tauri::command]
 pub fn tts_speak(ssml: String) -> Result<String, String> {
+    eprintln!("[TTS] Requesting Edge TTS...");
+
     let client = reqwest::blocking::Client::new();
     let response = client
         .post("https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4")
@@ -96,17 +98,32 @@ pub fn tts_speak(ssml: String) -> Result<String, String> {
         .header("User-Agent", "Mozilla/5.0")
         .body(ssml)
         .send()
-        .map_err(|e| format!("Edge TTS request failed: {}", e))?;
+        .map_err(|e| {
+            let msg = format!("Edge TTS request failed: {}", e);
+            eprintln!("[TTS] ERROR: {}", msg);
+            msg
+        })?;
 
-    if !response.status().is_success() {
-        return Err(format!("Edge TTS returned {}", response.status()));
+    let status = response.status();
+    eprintln!("[TTS] Response status: {}", status);
+
+    if !status.is_success() {
+        let msg = format!("Edge TTS returned {}", status);
+        eprintln!("[TTS] ERROR: {}", msg);
+        return Err(msg);
     }
 
     let bytes = response
         .bytes()
-        .map_err(|e| format!("Failed to read TTS response: {}", e))?;
+        .map_err(|e| {
+            let msg = format!("Failed to read TTS response: {}", e);
+            eprintln!("[TTS] ERROR: {}", msg);
+            msg
+        })?;
 
-    // Return as base64 data URL that can be played directly.
+    let len = bytes.len();
+    eprintln!("[TTS] Success — {} bytes of audio", len);
+
     Ok(format!(
         "data:audio/mpeg;base64,{}",
         base64_encode(&bytes)
