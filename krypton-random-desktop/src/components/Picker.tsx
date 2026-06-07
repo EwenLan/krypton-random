@@ -13,46 +13,83 @@ const ROLL_INTERVAL_MS = 80;
 /** Text displayed when no eligible students exist. */
 const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
 
+/** Edge TTS endpoint — free, no API key required. */
+const EDGE_TTS_URL =
+  "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+
+/** Neural voice ID for Chinese (Mandarin) — Xiaoxiao, natural female voice. */
+const TTS_VOICE = "zh-CN-XiaoxiaoNeural";
+
+/** Audio output format. */
+const TTS_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+
+/** Pitch adjustment: "0%" = default, "-10%" = lower, "+10%" = higher. */
+const TTS_PITCH = "+0Hz";
+
+/** Speaking rate: "1.0" = default, "0.8" = slower, "1.2" = faster. */
+const TTS_RATE = "0.9";
+
+// Track the active audio element so we can cancel it.
+let currentAudio: HTMLAudioElement | null = null;
+
 /**
- * Speaks the given text aloud using the Web Speech API.
+ * Speaks the given text aloud using Microsoft Edge TTS (Xiaoxiao neural voice).
  *
- * Prefers a Chinese voice if available; falls back to the system default.
- * Adds a short prefix to make the announcement sound natural in classroom context.
+ * This endpoint is the same one used by Edge's "Read Aloud" feature.
+ * It is free, requires no API key, and produces high-quality neural speech.
+ *
+ * Falls back to the Web Speech API if the network request fails.
  */
-function speakStudentName(name: string): void {
-  // Cancel any ongoing speech before starting a new one.
-  window.speechSynthesis.cancel();
-
-  const utterance = new SpeechSynthesisUtterance(`${name}`);
-  utterance.rate = 0.9; // Slightly slower for clarity in the classroom.
-  utterance.pitch = 1.1;
-  utterance.volume = 1.0;
-
-  // Try to select a Chinese voice for natural pronunciation.
-  const voices = window.speechSynthesis.getVoices();
-  const chineseVoice = voices.find(
-    (v) => v.lang.startsWith("zh") && v.localService
-  );
-  if (chineseVoice) {
-    utterance.voice = chineseVoice;
+async function speakStudentName(name: string): Promise<void> {
+  // Cancel any previously playing audio.
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
   }
 
-  // The voices list may load asynchronously; if empty, retry once.
-  if (voices.length === 0) {
-    window.speechSynthesis.onvoiceschanged = () => {
-      const updatedVoices = window.speechSynthesis.getVoices();
-      const cn = updatedVoices.find(
-        (v) => v.lang.startsWith("zh") && v.localService
-      );
-      if (cn) {
-        utterance.voice = cn;
-      }
-      window.speechSynthesis.speak(utterance);
+  const ssml = `
+<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">
+  <voice name="${TTS_VOICE}">
+    <prosody rate="${TTS_RATE}" pitch="${TTS_PITCH}">
+      ${name}
+    </prosody>
+  </voice>
+</speak>`.trim();
+
+  try {
+    const response = await fetch(EDGE_TTS_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/ssml+xml",
+        "X-Microsoft-OutputFormat": TTS_OUTPUT_FORMAT,
+      },
+      body: ssml,
+    });
+
+    if (!response.ok) {
+      throw new Error(`TTS request failed: ${response.status}`);
+    }
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+
+    const audio = new Audio(url);
+    currentAudio = audio;
+
+    audio.onended = () => {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
     };
-    return;
-  }
 
-  window.speechSynthesis.speak(utterance);
+    await audio.play();
+  } catch {
+    // Fallback to Web Speech API on network failure.
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(name);
+    utterance.rate = 0.9;
+    utterance.pitch = 1.1;
+    window.speechSynthesis.speak(utterance);
+  }
 }
 
 /** Minimal data needed from a remote pick event. */
