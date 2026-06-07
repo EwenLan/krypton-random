@@ -81,3 +81,60 @@ pub fn get_server_url() -> String {
     let ip = server::get_local_ip();
     format!("https://{}:{}", ip, server::SERVER_PORT)
 }
+
+/// Calls Microsoft Edge TTS and returns the audio as a base64-encoded MP3 string.
+///
+/// This uses Tauri IPC instead of the webview's fetch(), avoiding CORS and
+/// self-signed certificate issues that would block direct browser requests.
+#[tauri::command]
+pub fn tts_speak(ssml: String) -> Result<String, String> {
+    let client = reqwest::blocking::Client::new();
+    let response = client
+        .post("https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4")
+        .header("Content-Type", "application/ssml+xml")
+        .header("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+        .header("User-Agent", "Mozilla/5.0")
+        .body(ssml)
+        .send()
+        .map_err(|e| format!("Edge TTS request failed: {}", e))?;
+
+    if !response.status().is_success() {
+        return Err(format!("Edge TTS returned {}", response.status()));
+    }
+
+    let bytes = response
+        .bytes()
+        .map_err(|e| format!("Failed to read TTS response: {}", e))?;
+
+    // Return as base64 data URL that can be played directly.
+    Ok(format!(
+        "data:audio/mpeg;base64,{}",
+        base64_encode(&bytes)
+    ))
+}
+
+/// Simple base64 encoder using the standard alphabet.
+fn base64_encode(data: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::new();
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
+        result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
+        result.push(if chunk.len() > 1 {
+            CHARS[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        result.push(if chunk.len() > 2 {
+            CHARS[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    result
+}

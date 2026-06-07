@@ -54,25 +54,15 @@ async function speakStudentName(name: string): Promise<void> {
 </speak>`.trim();
 
   try {
-    const response = await fetch("/api/tts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ssml }),
-    });
+    // Use Tauri IPC to call Edge TTS — avoids CORS and self-signed cert issues
+    // that would block direct fetch() from the webview.
+    const dataUrl: string = await invoke("tts_speak", { ssml });
 
-    if (!response.ok) {
-      throw new Error(`TTS request failed: ${response.status}`);
-    }
-
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-
-    const audio = new Audio(url);
+    const audio = new Audio(dataUrl);
     audio.volume = tts.volume;
     currentAudio = audio;
 
     audio.onended = () => {
-      URL.revokeObjectURL(url);
       currentAudio = null;
     };
 
