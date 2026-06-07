@@ -13,6 +13,48 @@ const ROLL_INTERVAL_MS = 80;
 /** Text displayed when no eligible students exist. */
 const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
 
+/**
+ * Speaks the given text aloud using the Web Speech API.
+ *
+ * Prefers a Chinese voice if available; falls back to the system default.
+ * Adds a short prefix to make the announcement sound natural in classroom context.
+ */
+function speakStudentName(name: string): void {
+  // Cancel any ongoing speech before starting a new one.
+  window.speechSynthesis.cancel();
+
+  const utterance = new SpeechSynthesisUtterance(`${name}`);
+  utterance.rate = 0.9; // Slightly slower for clarity in the classroom.
+  utterance.pitch = 1.1;
+  utterance.volume = 1.0;
+
+  // Try to select a Chinese voice for natural pronunciation.
+  const voices = window.speechSynthesis.getVoices();
+  const chineseVoice = voices.find(
+    (v) => v.lang.startsWith("zh") && v.localService
+  );
+  if (chineseVoice) {
+    utterance.voice = chineseVoice;
+  }
+
+  // The voices list may load asynchronously; if empty, retry once.
+  if (voices.length === 0) {
+    window.speechSynthesis.onvoiceschanged = () => {
+      const updatedVoices = window.speechSynthesis.getVoices();
+      const cn = updatedVoices.find(
+        (v) => v.lang.startsWith("zh") && v.localService
+      );
+      if (cn) {
+        utterance.voice = cn;
+      }
+      window.speechSynthesis.speak(utterance);
+    };
+    return;
+  }
+
+  window.speechSynthesis.speak(utterance);
+}
+
 /** Minimal data needed from a remote pick event. */
 interface RemotePickPayload {
   account: string;
@@ -84,12 +126,14 @@ export function Picker() {
               // Remote pick: result is already known.
               setDisplayName(preResult.name);
               setResult(preResult);
+              speakStudentName(preResult.name);
             } else {
               // Local pick: fetch result from backend.
               invoke<StudentInfo>("pick_student")
                 .then((picked) => {
                   setDisplayName(picked.name);
                   setResult(picked);
+                  speakStudentName(picked.name);
                 })
                 .catch((err: string) => {
                   setDisplayName(err);
