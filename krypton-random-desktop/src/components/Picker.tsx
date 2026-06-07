@@ -64,8 +64,14 @@ function speakStudentName(name: string): void {
   }
 
   if (voices.length === 0) {
+    // The voices list loads asynchronously. onvoiceschanged can fire
+    // multiple times during initialization (once per voice package),
+    // so we guard with a flag to avoid speaking the same utterance twice.
     log("Voices not loaded yet, waiting for onvoiceschanged...");
+    let spoken = false;
     window.speechSynthesis.onvoiceschanged = () => {
+      if (spoken) return;
+      spoken = true;
       const updated = window.speechSynthesis.getVoices();
       log(`Voices loaded (delayed): ${updated.length}`);
       const cn = updated.find((v) => v.lang.startsWith("zh") && v.localService);
