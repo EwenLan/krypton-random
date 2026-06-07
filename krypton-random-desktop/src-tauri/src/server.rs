@@ -46,7 +46,6 @@ enum ClientMessage {
 struct AddStudentData {
     account: String,
     name: String,
-    password: String,
     power: i32,
 }
 
@@ -54,8 +53,6 @@ struct AddStudentData {
 struct UpdateStudentData {
     account: String,
     name: String,
-    #[serde(default)]
-    password: Option<String>,
     power: i32,
 }
 
@@ -252,9 +249,9 @@ fn handle_add_student(
     state: &Arc<ServerState>,
     data: AddStudentData,
 ) -> Option<ServerMessage> {
-    if data.account.trim().is_empty() || data.name.trim().is_empty() || data.password.is_empty() {
+    if data.account.trim().is_empty() || data.name.trim().is_empty() {
         return Some(ServerMessage::Error {
-            message: "学号、姓名和密码不能为空".to_string(),
+            message: "学号和姓名不能为空".to_string(),
         });
     }
     if !(0..=100).contains(&data.power) {
@@ -264,7 +261,7 @@ fn handle_add_student(
     }
 
     let conn = state.db.lock().ok()?;
-    match db::add_student(&conn, data.account.trim(), data.name.trim(), &data.password, data.power) {
+    match db::add_student(&conn, data.account.trim(), data.name.trim(), data.power) {
         Ok(()) => Some(build_students_list(state)),
         Err(e) => Some(ServerMessage::Error {
             message: format!("添加学生失败: {}", e),
@@ -288,8 +285,7 @@ fn handle_update_student(
     }
 
     let conn = state.db.lock().ok()?;
-    let password_arg = data.password.filter(|p| !p.is_empty());
-    match db::update_student(&conn, data.account.trim(), data.name.trim(), password_arg.as_deref(), data.power) {
+    match db::update_student(&conn, data.account.trim(), data.name.trim(), data.power) {
         Ok(()) => Some(build_students_list(state)),
         Err(e) => Some(ServerMessage::Error {
             message: format!("更新学生失败: {}", e),

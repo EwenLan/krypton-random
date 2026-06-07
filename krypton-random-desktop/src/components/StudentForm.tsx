@@ -21,7 +21,6 @@ export function StudentForm({ student, onClose, onSaved }: StudentFormProps) {
 
   const [account, setAccount] = useState(student?.account ?? "");
   const [name, setName] = useState(student?.name ?? "");
-  const [password, setPassword] = useState("");
   const [power, setPower] = useState(student?.power ?? 50);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -40,10 +39,6 @@ export function StudentForm({ student, onClose, onSaved }: StudentFormProps) {
         setError("姓名不能为空");
         return;
       }
-      if (!isEdit && !password) {
-        setError("密码不能为空");
-        return;
-      }
       if (power < 0 || power > 100) {
         setError("权重必须在 0-100 之间");
         return;
@@ -56,14 +51,12 @@ export function StudentForm({ student, onClose, onSaved }: StudentFormProps) {
           await invoke("update_student", {
             account: account.trim(),
             name: name.trim(),
-            password: password || null,
             power,
           });
         } else {
           await invoke("add_student", {
             account: account.trim(),
             name: name.trim(),
-            password,
             power,
           });
         }
@@ -74,7 +67,7 @@ export function StudentForm({ student, onClose, onSaved }: StudentFormProps) {
         setSaving(false);
       }
     },
-    [account, name, password, power, isEdit, onSaved],
+    [account, name, power, isEdit, onSaved],
   );
 
   return (
@@ -107,20 +100,6 @@ export function StudentForm({ student, onClose, onSaved }: StudentFormProps) {
               onChange={(e) => setName(e.target.value)}
               className="w-full px-3 py-2 rounded-lg bg-white/10 border border-white/10 text-white text-sm outline-none focus:border-indigo-400 transition-colors"
               placeholder="输入姓名"
-            />
-          </div>
-
-          {/* Password field */}
-          <div>
-            <label className="block text-xs text-white/50 mb-1">
-              {isEdit ? "新密码（留空则不修改）" : "密码"}
-            </label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-white/10 border border-white/10 text-white text-sm outline-none focus:border-indigo-400 transition-colors"
-              placeholder={isEdit ? "留空不修改" : "输入密码"}
             />
           </div>
 

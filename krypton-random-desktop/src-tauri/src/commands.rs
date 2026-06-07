@@ -12,9 +12,6 @@ pub struct AppState {
 }
 
 /// Picks a random student using weighted probability.
-///
-/// Students with `power == 0` are excluded. Returns an error string
-/// when no eligible students exist.
 #[tauri::command]
 pub fn pick_student(state: State<AppState>) -> Result<StudentInfo, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -28,13 +25,12 @@ pub fn get_students(state: State<AppState>) -> Result<Vec<StudentInfo>, String> 
     db::get_all_students(&conn).map_err(|e| e.to_string())
 }
 
-/// Adds a new student to the database. The password is hashed before storage.
+/// Adds a new student to the database.
 #[tauri::command]
 pub fn add_student(
     state: State<AppState>,
     account: String,
     name: String,
-    password: String,
     power: i32,
 ) -> Result<(), String> {
     if !(0..=100).contains(&power) {
@@ -46,24 +42,18 @@ pub fn add_student(
     if name.trim().is_empty() {
         return Err("姓名不能为空".to_string());
     }
-    if password.is_empty() {
-        return Err("密码不能为空".to_string());
-    }
 
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::add_student(&conn, account.trim(), name.trim(), &password, power)
+    db::add_student(&conn, account.trim(), name.trim(), power)
         .map_err(|e| format!("添加学生失败：{}", e))
 }
 
-/// Updates an existing student's name, optional password, and power.
-///
-/// When `password` is `None` or an empty string, the password is left unchanged.
+/// Updates an existing student's name and power.
 #[tauri::command]
 pub fn update_student(
     state: State<AppState>,
     account: String,
     name: String,
-    password: Option<String>,
     power: i32,
 ) -> Result<(), String> {
     if !(0..=100).contains(&power) {
@@ -74,9 +64,7 @@ pub fn update_student(
     }
 
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-
-    let password_arg = password.filter(|p| !p.is_empty());
-    db::update_student(&conn, account.trim(), name.trim(), password_arg.as_deref(), power)
+    db::update_student(&conn, account.trim(), name.trim(), power)
         .map_err(|e| format!("更新学生失败：{}", e))
 }
 
@@ -88,8 +76,6 @@ pub fn delete_student(state: State<AppState>, account: String) -> Result<(), Str
 }
 
 /// Returns the HTTPS server URL for the remote control page.
-///
-/// The format is `https://<local-ip>:<port>`.
 #[tauri::command]
 pub fn get_server_url() -> String {
     let ip = server::get_local_ip();

@@ -2,15 +2,13 @@
 export interface StudentInfo {
   account: string;
   name: string;
-  password_hash: string;
   power: number;
 }
 
-/** Data required to create or update a student (password is handled separately). */
+/** Data for creating or updating a student. */
 export interface StudentFormData {
   account: string;
   name: string;
-  password?: string;
   power: number;
 }
 

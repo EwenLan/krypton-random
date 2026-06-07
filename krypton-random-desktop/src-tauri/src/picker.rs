@@ -51,7 +51,6 @@ mod tests {
             "CREATE TABLE IF NOT EXISTS students (
                 account TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                password_hash TEXT NOT NULL,
                 power INTEGER NOT NULL DEFAULT 0 CHECK(power >= 0 AND power <= 100)
             )",
             [],
@@ -70,8 +69,8 @@ mod tests {
     #[test]
     fn test_pick_returns_none_when_all_power_zero() {
         let conn = setup_test_db();
-        db::add_student(&conn, "001", "Alice", "pass", 0).unwrap();
-        db::add_student(&conn, "002", "Bob", "pass", 0).unwrap();
+        db::add_student(&conn, "001", "Alice",0).unwrap();
+        db::add_student(&conn, "002", "Bob",0).unwrap();
 
         let result = pick_student(&conn);
         assert!(result.is_none());
@@ -80,8 +79,8 @@ mod tests {
     #[test]
     fn test_pick_excludes_zero_power_students() {
         let conn = setup_test_db();
-        db::add_student(&conn, "001", "Zero", "pass", 0).unwrap();
-        db::add_student(&conn, "002", "Hero", "pass", 1).unwrap();
+        db::add_student(&conn, "001", "Zero",0).unwrap();
+        db::add_student(&conn, "002", "Hero",1).unwrap();
 
         // Run multiple picks — should always return "Hero" since they're the only eligible.
         for _ in 0..10 {
@@ -94,8 +93,8 @@ mod tests {
     fn test_pick_distribution_is_proportional() {
         let conn = setup_test_db();
         // Student A has 10x the weight of Student B.
-        db::add_student(&conn, "A", "High", "pass", 100).unwrap();
-        db::add_student(&conn, "B", "Low", "pass", 10).unwrap();
+        db::add_student(&conn, "A", "High",100).unwrap();
+        db::add_student(&conn, "B", "Low",10).unwrap();
 
         let iterations: u32 = 10_000;
         let mut count_a = 0u32;

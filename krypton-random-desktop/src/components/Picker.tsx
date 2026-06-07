@@ -130,7 +130,6 @@ export function Picker() {
         startRolling({
           account: payload.account,
           name: payload.name,
-          password_hash: "",
           power: payload.power,
         });
       }
