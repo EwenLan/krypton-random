@@ -162,6 +162,11 @@ export function Picker() {
         const rollStart = Date.now();
 
         rollTimerRef.current = setInterval(() => {
+          // Guard: clearInterval does not cancel already-queued callbacks.
+          // If stopRolling() already ran (e.g., from a concurrent event),
+          // skip this tick to avoid double-finalizing.
+          if (rollTimerRef.current === null) return;
+
           rollIndex = (rollIndex + 1) % namesToRoll.length;
           setDisplayName(namesToRoll[rollIndex]);
 
@@ -169,12 +174,10 @@ export function Picker() {
             stopRolling();
 
             if (preResult) {
-              // Remote pick: result is already known.
               setDisplayName(preResult.name);
               setResult(preResult);
               speakStudentName(preResult.name);
             } else {
-              // Local pick: fetch result from backend.
               invoke<StudentInfo>("pick_student")
                 .then((picked) => {
                   setDisplayName(picked.name);
