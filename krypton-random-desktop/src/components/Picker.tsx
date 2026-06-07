@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { StudentInfo } from "../types";
+import { loadTtsSettings, buildTtsText } from "../utils/tts-store";
 
 /** Duration of the "rolling" animation phase in milliseconds. */
 const ROLL_DURATION_MS = 2000;
@@ -23,11 +24,8 @@ const TTS_VOICE = "zh-CN-XiaoxiaoNeural";
 /** Audio output format. */
 const TTS_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
 
-/** Pitch adjustment: "0%" = default, "-10%" = lower, "+10%" = higher. */
+/** Pitch adjustment: default. */
 const TTS_PITCH = "+0Hz";
-
-/** Speaking rate: "1.0" = default, "0.8" = slower, "1.2" = faster. */
-const TTS_RATE = "0.9";
 
 // Track the active audio element so we can cancel it.
 let currentAudio: HTMLAudioElement | null = null;
@@ -41,6 +39,11 @@ let currentAudio: HTMLAudioElement | null = null;
  * Falls back to the Web Speech API if the network request fails.
  */
 async function speakStudentName(name: string): Promise<void> {
+  const tts = loadTtsSettings();
+  if (!tts.enabled) return;
+
+  const text = buildTtsText(name, tts);
+
   // Cancel any previously playing audio.
   if (currentAudio) {
     currentAudio.pause();
@@ -50,8 +53,8 @@ async function speakStudentName(name: string): Promise<void> {
   const ssml = `
 <speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="zh-CN">
   <voice name="${TTS_VOICE}">
-    <prosody rate="${TTS_RATE}" pitch="${TTS_PITCH}">
-      ${name}
+    <prosody rate="${tts.speed}" pitch="${TTS_PITCH}" volume="${Math.round(tts.volume * 100)}">
+      ${text}
     </prosody>
   </voice>
 </speak>`.trim();
@@ -74,6 +77,7 @@ async function speakStudentName(name: string): Promise<void> {
     const url = URL.createObjectURL(blob);
 
     const audio = new Audio(url);
+    audio.volume = tts.volume;
     currentAudio = audio;
 
     audio.onended = () => {
@@ -85,9 +89,9 @@ async function speakStudentName(name: string): Promise<void> {
   } catch {
     // Fallback to Web Speech API on network failure.
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(name);
-    utterance.rate = 0.9;
-    utterance.pitch = 1.1;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = tts.speed;
+    utterance.volume = tts.volume;
     window.speechSynthesis.speak(utterance);
   }
 }

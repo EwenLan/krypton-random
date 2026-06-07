@@ -20,7 +20,8 @@ interface MenuItem {
 const MENU_ITEMS: MenuItem[] = [
   { view: "picker", label: "🎯 课堂抽取" },
   { view: "student-manager", label: "👥 学生管理" },
-  { view: "settings", label: "📱 远程控制" },
+  { view: "remote", label: "📱 远程控制" },
+  { view: "app-settings", label: "⚙️ 设置" },
 ];
 
 /** Context value exposed by ContextMenuProvider. */
