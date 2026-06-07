@@ -81,3 +81,9 @@ pub fn get_server_url() -> String {
     let ip = server::get_local_ip();
     format!("https://{}:{}", ip, server::SERVER_PORT)
 }
+
+/// Prints a debug message from the frontend to the Rust terminal output.
+#[tauri::command]
+pub fn debug_log(message: String) {
+    eprintln!("[DEBUG] {}", message);
+}

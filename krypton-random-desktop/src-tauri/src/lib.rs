@@ -85,6 +85,7 @@ pub fn run() {
             commands::update_student,
             commands::delete_student,
             commands::get_server_url,
+            commands::debug_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

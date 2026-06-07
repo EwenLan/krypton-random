@@ -20,17 +20,21 @@ const NO_STUDENTS_MESSAGE = "没有可抽取的学生";
  * Settings (enabled, prefix, suffix, speed, volume) are read from localStorage
  * and applied immediately.
  */
+function log(msg: string) {
+  invoke("debug_log", { message: `[TTS] ${msg}` }).catch(() => {});
+}
+
 function speakStudentName(name: string): void {
   const tts = loadTtsSettings();
-  console.log("[TTS] Settings:", JSON.stringify(tts));
+  log(`Settings: enabled=${tts.enabled} speed=${tts.speed} vol=${tts.volume}`);
 
   if (!tts.enabled) {
-    console.log("[TTS] Disabled, skipping.");
+    log("Disabled, skipping.");
     return;
   }
 
   const text = buildTtsText(name, tts);
-  console.log("[TTS] Speaking:", text);
+  log(`Speaking: "${text}"`);
 
   window.speechSynthesis.cancel();
 
@@ -38,28 +42,32 @@ function speakStudentName(name: string): void {
   utterance.rate = tts.speed;
   utterance.volume = tts.volume;
 
-  utterance.onstart = () => console.log("[TTS] Playback started");
-  utterance.onend = () => console.log("[TTS] Playback finished");
-  utterance.onerror = (e) => console.error("[TTS] Playback error:", e.error);
+  utterance.onstart = () => log("Playback started");
+  utterance.onend = () => log("Playback finished");
+  utterance.onerror = (e) => log(`Playback error: ${e.error}`);
 
   const voices = window.speechSynthesis.getVoices();
-  console.log("[TTS] Available voices:", voices.length);
+  log(`Available voices: ${voices.length}`);
+
+  for (const v of voices) {
+    log(`  Voice: ${v.name} (${v.lang}) local=${v.localService} default=${v.default}`);
+  }
 
   const chineseVoice = voices.find(
     (v) => v.lang.startsWith("zh") && v.localService
   );
   if (chineseVoice) {
     utterance.voice = chineseVoice;
-    console.log("[TTS] Using voice:", chineseVoice.name, chineseVoice.lang);
+    log(`Selected: ${chineseVoice.name} (${chineseVoice.lang})`);
   } else {
-    console.log("[TTS] No Chinese voice found, using default");
+    log("No Chinese voice found, using default");
   }
 
   if (voices.length === 0) {
-    console.log("[TTS] Voices not loaded yet, waiting...");
+    log("Voices not loaded yet, waiting for onvoiceschanged...");
     window.speechSynthesis.onvoiceschanged = () => {
       const updated = window.speechSynthesis.getVoices();
-      console.log("[TTS] Voices loaded:", updated.length);
+      log(`Voices loaded (delayed): ${updated.length}`);
       const cn = updated.find((v) => v.lang.startsWith("zh") && v.localService);
       if (cn) utterance.voice = cn;
       window.speechSynthesis.speak(utterance);
